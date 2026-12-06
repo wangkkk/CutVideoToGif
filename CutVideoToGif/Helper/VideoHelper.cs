@@ -1,88 +1,156 @@
-﻿using MediaToolkit;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.Windows;
-using System.Windows.Threading;
+using System.Text;
 
 namespace CutVideoToGif.Helper
 {
+    public sealed class GenerationSummary
+    {
+        public int ProcessedVideoCount { get; internal set; }
+        public int GeneratedGifCount { get; internal set; }
+        public IList<string> Errors { get; private set; }
+
+        public GenerationSummary()
+        {
+            Errors = new List<string>();
+        }
+    }
+
     public static class VideoHelper
     {
-        /// <summary>
-        /// 视频缩小 0 源视频路径 1目标视频路径
-        /// </summary>
-        public static string narrow = " -i  {0}  -s  300x642  {1}";
-        /// <summary>
-        /// 转换为gif 0 长度 1 开始转换的时间点 2 源文件 3 目标gif名称
-        /// 示例：ffmpeg -t 2.3 -ss 00:00:02 -i output_file.mp4 -b 2048k small-clip.gif
-        /// </summary>
-        public static string convertToGif = "-v warning -ss {1} -t {0}  -i {2} -vf scale=300:-1:sws_dither=ed -y {3}";
-        public static bool GenerateGif(string pathText, string filter, string Minute)
+        public static GenerationSummary GenerateGif(
+            string directoryPath,
+            string extension,
+            double segmentDurationSeconds,
+            int outputWidth)
         {
-            //得到所有的文件
-            List<string> allFile = FileHelper.GetAllFile(pathText, filter);
-            string ffmpegPath = $"{Environment.CurrentDirectory}\\ffmpeg\\ffmpeg.exe";
-            foreach (var item in allFile)
+            if (segmentDurationSeconds <= 0 || double.IsNaN(segmentDurationSeconds) ||
+                double.IsInfinity(segmentDurationSeconds))
             {
-                //得到视频信息
-                string newName = item.Replace(".mp4", "") + "_" + System.DateTime.Now.ToString("HHmmss") + ".mp4";
-                string nCommand = string.Format(narrow, item, newName);
-                string gifFolder = Path.Combine(pathText, "gif\\");
-                if (!Directory.Exists(gifFolder)) Directory.CreateDirectory(gifFolder);
-                string Minutes = Minute;
-                double videoLength = GetVideoInfo(item);
-                //得到名字
-                string name = item.Substring(item.LastIndexOf('\\')).Replace(".mp4", "");
-                //得到的名字作为gif文件夹名字
-                string gifTwiceFolder = gifFolder + name + "\\";
-                if (!Directory.Exists(gifTwiceFolder)) Directory.CreateDirectory(gifTwiceFolder);
-                //得到gif的名字
-                string gifName = gifTwiceFolder + name + "_";
+                throw new ArgumentOutOfRangeException("segmentDurationSeconds", "分段时长必须是大于零的有限数值。");
+            }
+
+            if (outputWidth <= 0)
+                throw new ArgumentOutOfRangeException("outputWidth", "输出宽度必须大于零。");
+
+            List<string> videoFiles = FileHelper.GetAllFile(directoryPath, extension);
+            if (videoFiles.Count == 0)
+                throw new InvalidOperationException("指定目录中没有符合扩展名的视频文件。");
+
+            string ffmpegPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg", "ffmpeg.exe");
+            string ffprobePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg", "ffprobe.exe");
+
+            if (!File.Exists(ffmpegPath))
+                throw new FileNotFoundException("找不到 FFmpeg，请确认 ffmpeg 目录随程序一起部署。", ffmpegPath);
+
+            if (!File.Exists(ffprobePath))
+                throw new FileNotFoundException("找不到 FFprobe，请确认 ffprobe.exe 位于 ffmpeg 目录中。", ffprobePath);
+
+            var summary = new GenerationSummary();
+            string outputRoot = Path.Combine(directoryPath, "gif");
+
+            foreach (string videoPath in videoFiles)
+            {
                 try
                 {
+                    double videoDuration = GetVideoInfo(videoPath, ffprobePath);
+                    IList<VideoSegment> segments =
+                        VideoSegmentPlanner.Create(videoDuration, segmentDurationSeconds);
 
+                    string videoName = Path.GetFileNameWithoutExtension(videoPath);
+                    string outputDirectory = Path.Combine(outputRoot, videoName);
+                    Directory.CreateDirectory(outputDirectory);
 
-                    string result = ExecuteHelper.Execute(ffmpegPath, nCommand);
-                    int j = 0;
-                    //转换为gif
-                    for (double i = 0; i < videoLength; i = j * Double.Parse(Minutes))
+                    for (int index = 0; index < segments.Count; index++)
                     {
-                        string cCommand = string.Empty;
-                        //确定切割的起点
-                        double currentLength = Double.Parse(Minutes) * j + Double.Parse(Minutes);
-                        cCommand = string.Format(convertToGif, currentLength > videoLength ? (videoLength - Double.Parse(Minutes) * j).ToString() : Minutes, $"00:00:{Double.Parse(Minutes) * j}", newName, gifName);
-                        //执行命令
-                        ExecuteHelper.Execute(ffmpegPath,$"{cCommand}_{i}.gif");
-                        j++;
-                    }           
+                        VideoSegment segment = segments[index];
+                        string outputPath = Path.Combine(
+                            outputDirectory,
+                            string.Format(CultureInfo.InvariantCulture, "{0}_{1:D4}.gif", videoName, index + 1));
+
+                        try
+                        {
+                            ExecuteHelper.Execute(ffmpegPath, BuildFfmpegArguments(
+                                videoPath, outputPath, segment, outputWidth));
+
+                            if (!File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
+                                throw new InvalidOperationException("FFmpeg 未生成有效的 GIF 文件。");
+
+                            summary.GeneratedGifCount++;
+                        }
+                        catch
+                        {
+                            if (File.Exists(outputPath))
+                                File.Delete(outputPath);
+
+                            throw;
+                        }
+                    }
+
+                    summary.ProcessedVideoCount++;
                 }
                 catch (Exception exception)
                 {
-                    Dispatcher.CurrentDispatcher.Invoke(() => { MessageBox.Show(exception.Message); });
+                    summary.Errors.Add(Path.GetFileName(videoPath) + "：" + exception.Message);
                 }
-
             }
 
-            Dispatcher.CurrentDispatcher.Invoke(() => { MessageBox.Show("成功"); });
-            return true;
+            return summary;
         }
 
-       
-
-        // a method to get Width, Height, and Duration in Ticks for video.
         public static double GetVideoInfo(string fileName)
         {
-            var inputFile = new MediaToolkit.Model.MediaFile { Filename = fileName };
-            using (var engine = new Engine())
+            string ffprobePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg", "ffprobe.exe");
+            return GetVideoInfo(fileName, ffprobePath);
+        }
+
+        private static double GetVideoInfo(string fileName, string ffprobePath)
+        {
+            string arguments = "-v error -show_entries format=duration " +
+                "-of default=noprint_wrappers=1:nokey=1 " + QuoteArgument(fileName);
+
+            ProcessResult result = ExecuteHelper.Execute(ffprobePath, arguments);
+            double duration;
+
+            if (!double.TryParse(result.StandardOutput.Trim(), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out duration) ||
+                double.IsNaN(duration) || double.IsInfinity(duration) || duration <= 0)
             {
-                engine.GetMetadata(inputFile);
+                throw new InvalidDataException("无法读取有效的视频时长。");
             }
 
-            // FrameSize is returned as '1280x768' string.
-            //var size = inputFile.Metadata.VideoData.FrameSize.Split(new[] { 'x' }).Select(o => int.Parse(o)).ToArray();
+            return duration;
+        }
 
-            return inputFile.Metadata.Duration.TotalSeconds;
+        private static string BuildFfmpegArguments(
+            string inputPath,
+            string outputPath,
+            VideoSegment segment,
+            int outputWidth)
+        {
+            string start = segment.StartSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+            string duration = segment.DurationSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+            string filter = string.Format(
+                CultureInfo.InvariantCulture,
+                "fps=10,scale={0}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                outputWidth);
+
+            var arguments = new StringBuilder();
+            arguments.Append("-hide_banner -loglevel error ");
+            arguments.Append("-ss ").Append(start).Append(' ');
+            arguments.Append("-i ").Append(QuoteArgument(inputPath)).Append(' ');
+            arguments.Append("-t ").Append(duration).Append(' ');
+            arguments.Append("-an -vf ").Append(QuoteArgument(filter)).Append(' ');
+            arguments.Append("-loop 0 -y ").Append(QuoteArgument(outputPath));
+
+            return arguments.ToString();
+        }
+
+        private static string QuoteArgument(string value)
+        {
+            return "\"" + value + "\"";
         }
     }
 }

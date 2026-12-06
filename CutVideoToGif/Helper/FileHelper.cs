@@ -1,36 +1,39 @@
-﻿using System.Collections.Generic;
+using System;
+using System.Collections.Generic;
 using System.IO;
-using System.Threading.Tasks;
 
 namespace CutVideoToGif.Helper
 {
     public static class FileHelper
     {
-        /// <summary>
-        /// 得到文件夹下的所有特定文件
-        /// </summary>
-        /// <param name="path"></param>
-        /// <param name="filter"></param>
-        /// <returns></returns>
-        public static List<string> GetAllFile(string path, string filter)
+        public static List<string> GetAllFile(string directoryPath, string extension)
         {
-            List<string> fileNameList = new List<string>();
-            //C#遍历指定文件夹中的所有文件 
-            DirectoryInfo TheFolder = new DirectoryInfo(path);
-            if (!TheFolder.Exists)
-                return fileNameList;
+            if (string.IsNullOrWhiteSpace(directoryPath))
+                throw new ArgumentException("目录路径不能为空。", "directoryPath");
 
-            //遍历文件
-            foreach (FileInfo NextFile in TheFolder.GetFiles())
+            if (string.IsNullOrWhiteSpace(extension))
+                throw new ArgumentException("文件扩展名不能为空。", "extension");
+
+            if (!Directory.Exists(directoryPath))
+                throw new DirectoryNotFoundException("目录不存在：" + directoryPath);
+
+            string normalizedExtension = extension.Trim();
+            if (!normalizedExtension.StartsWith(".", StringComparison.Ordinal))
+                normalizedExtension = "." + normalizedExtension;
+
+            var files = new List<string>();
+
+            foreach (string filePath in Directory.GetFiles(directoryPath, "*", SearchOption.TopDirectoryOnly))
             {
-                // 获取文件完整路径
-                string filepath = NextFile.FullName;
-                if (filepath.Contains(filter) || filepath.ToUpper().Contains(filter.ToUpper()))
-                    fileNameList.Add(filepath);
+                if (string.Equals(Path.GetExtension(filePath), normalizedExtension,
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    files.Add(filePath);
+                }
             }
 
-            return fileNameList;
+            files.Sort(StringComparer.OrdinalIgnoreCase);
+            return files;
         }
-        
     }
 }
