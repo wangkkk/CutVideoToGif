@@ -134,7 +134,7 @@ namespace CutVideoToGif.Helper
             string duration = segment.DurationSeconds.ToString("0.###", CultureInfo.InvariantCulture);
             string filter = string.Format(
                 CultureInfo.InvariantCulture,
-                "fps=10,scale={0}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                "[0:v]fps=10,scale={0}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse[v]",
                 outputWidth);
 
             var arguments = new StringBuilder();
@@ -142,7 +142,8 @@ namespace CutVideoToGif.Helper
             arguments.Append("-ss ").Append(start).Append(' ');
             arguments.Append("-i ").Append(QuoteArgument(inputPath)).Append(' ');
             arguments.Append("-t ").Append(duration).Append(' ');
-            arguments.Append("-an -vf ").Append(QuoteArgument(filter)).Append(' ');
+            arguments.Append("-an -filter_complex ").Append(QuoteArgument(filter)).Append(' ');
+            arguments.Append("-map ").Append(QuoteArgument("[v]")).Append(' ');
             arguments.Append("-loop 0 -y ").Append(QuoteArgument(outputPath));
 
             return arguments.ToString();
