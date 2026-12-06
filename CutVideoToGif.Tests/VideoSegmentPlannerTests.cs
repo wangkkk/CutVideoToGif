@@ -47,6 +47,8 @@ namespace CutVideoToGif.Tests
         [InlineData(1, 0)]
         [InlineData(1, -1)]
         [InlineData(double.NaN, 1)]
+        [InlineData(1, double.NaN)]
+        [InlineData(double.PositiveInfinity, 1)]
         [InlineData(1, double.PositiveInfinity)]
         public void Create_RejectsInvalidDurations(double videoDuration, double segmentDuration)
         {
